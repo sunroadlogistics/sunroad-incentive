@@ -198,6 +198,9 @@ select.inp{background:#fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.o
 .trip.dim{opacity:.55}
 .calc{gap:10px}
 
+/* ---- syncing bar ---- */
+body.syncing:before{content:"";position:fixed;top:0;left:0;height:3px;width:40%;background:var(--amber);z-index:99;animation:sync 1s ease-in-out infinite}
+@keyframes sync{0%{left:-40%}100%{left:100%}}
 /* ---- brand ---- */
 .mark{width:84px;height:auto;animation:pulse 1.6s ease-in-out infinite}
 @keyframes pulse{50%{transform:scale(.94);opacity:.8}}
@@ -388,13 +391,30 @@ async function api(action, payload) {
 }
 
 /* ================= INIT ================= */
+/* แคชข้อมูลล่าสุดในเครื่อง (ข้อมูลที่ปิด *** แล้วเท่านั้น) → เปิดแอปแล้วเห็นทันที แล้วค่อยอัปเดตเบื้องหลัง */
+const CACHE_KEY = 'srl_incentive_v1';
+function loadCache(uid) {
+  try { const c = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null'); return c && c.profile && c.profile.userId === uid && c.me ? c : null; } catch (_) { return null; }
+}
+function saveCache(d) { try { if (d && d.me) localStorage.setItem(CACHE_KEY, JSON.stringify(d)); else localStorage.removeItem(CACHE_KEY); } catch (_) {} }
+function syncing(on) { document.body.classList.toggle('syncing', on); }
+
 async function init() {
   try {
+    let shown = false;
     if (!DEMO) {
       await liff.init({ liffId: CONFIG.LIFF_ID });
       if (!liff.isLoggedIn()) { liff.login({ redirectUri: location.href }); return; }
+      const uid = (liff.getDecodedIDToken() || {}).sub;
+      const c = uid && loadCache(uid);
+      if (c) { setData(c); shown = true; syncing(true); }
     }
-    setData(await api('bootstrap'));
+    try {
+      const fresh = await api('bootstrap');
+      saveCache(fresh);
+      setData(fresh);
+    } catch (e) { if (!shown) throw e; toast('อัปเดตข้อมูลไม่สำเร็จ แสดงข้อมูลล่าสุดที่บันทึกไว้', true); }
+    finally { syncing(false); }
   } catch (e) {
     $('loadingText').innerHTML = '⚠️ ' + esc(e.message) + '<br><small>ลองปิดแล้วเปิดใหม่</small>';
     const sp = document.querySelector('#loading .spin'); if (sp) sp.remove();
@@ -404,7 +424,7 @@ async function init() {
 function setData(data) {
   S.data = data;
   $('loading').classList.add('hidden');
-  if (!data.me) { showRegister(); return; }
+  if (!data.me) { $('main').classList.add('hidden'); showRegister(); return; }
   $('register').classList.add('hidden');
   $('main').classList.remove('hidden');
   renderHome(); renderSubmitOptions(); renderHistory();
@@ -456,7 +476,7 @@ $('rLookup').addEventListener('click', async () => {
 $('rBack').addEventListener('click', () => { $('regConfirm').classList.add('hidden'); $('regForm').classList.remove('hidden'); });
 $('rConfirm').addEventListener('click', async () => {
   busy(true, 'กำลังยืนยัน...');
-  try { setData(await api('register', {})); toast('ยืนยันตัวตนสำเร็จ 🎉'); }
+  try { const d = await api('register', {}); saveCache(d); setData(d); toast('ยืนยันตัวตนสำเร็จ 🎉'); }
   catch (e) { toast(e.message, true); } finally { busy(false); }
 });
 
@@ -583,7 +603,7 @@ $('fFile').addEventListener('change', async e => {
   for (const f of [...e.target.files].slice(0, 6 - S.photos.length)) { try { S.photos.push(await compress(f)); } catch (_) { toast('อ่านรูปไม่ได้ ลองรูปอื่น', true); } }
   e.target.value = ''; renderPhotos();
 });
-function compress(file, max = 1280, q = 0.72) {
+function compress(file, max = 1080, q = 0.7) {
   return new Promise((ok, fail) => {
     const img = new Image(), url = URL.createObjectURL(file);
     img.onload = () => {
@@ -605,7 +625,7 @@ $('fSubmit').addEventListener('click', async () => {
   if (!p.photos.length) return toast('แนบรูปงานอย่างน้อย 1 รูป', true);
   $('fSubmit').disabled = true; busy(true, 'กำลังส่งงาน...');
   try {
-    S.data = await api('submitTrip', p);
+    S.data = await api('submitTrip', p); saveCache(S.data);
     const rd = roundOf(p.runDate), s = team(rd.no), left = S.data.minTrips - s.allCount;
     $('successText').innerHTML = `${esc(p.project)} · ${esc(p.jobNo)}<br>รอบที่ ${rd.no} ส่งแล้วรวม ${s.allCount} เที่ยว (ทุกคัน)<br>` +
       (left > 0 ? `อีก <b style="color:var(--text)">${left} เที่ยว</b> ครบเงื่อนไข` : 'ครบเงื่อนไขจำนวนเที่ยวแล้ว 🎉') +
